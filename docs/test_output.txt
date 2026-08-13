@@ -1,0 +1,31 @@
+Full test output, Release build (no sanitizer).
+WSL2 Ubuntu 22.04, g++ 11.4.0.
+
+=============== structures_test ===============
+== lock-free structure tests ==
+  pool: 1600000 successful acquire/release pairs, 0 backpressure hits
+  seqlock: 1111321 snapshots accepted, 134608326 retries (write in flight), 0 torn
+
+structures_test: 387 checks, 0 failures -- PASS
+
+=============== matching_test 1000000 ===============
+== matching correctness tests ==
+-- randomised diff against reference matcher --
+  replayed 1000000 requests -> 526594 trades (fast) / 526594 (reference)
+  diffed 234 occupied price levels across both sides
+  accounting: submitted=188337030 traded=65107930 rested=123036604 cancelled=24243795 discarded=0 rejected=192496 resting=33684879
+-- multi-seed soak --
+  soak: 25 seeds x 40000 requests, all matched the reference
+
+matching_test: 68 checks, 0 failures -- PASS
+
+=============== concurrent_test ===============
+== concurrent engine test ==
+  4 gateways x 400000 requests, 3 market-data readers
+  processed 1600000 requests in 0.51s (3136285 orders/sec)
+  gateway backpressure: 0 pool-exhausted waits, 3090981 ring-full waits
+  market data: 28271242 snapshots accepted, 295314571 retries, 0 torn, 0 crossed
+  replay: engine emitted 873889 trades, reference produced 873889
+  accounting: submitted=300255896 traded=108886638 rested=191067402 cancelled=28060790 discarded=0 rejected=301856 still-resting=54119974
+
+concurrent_test: 13 checks, 0 failures -- PASS

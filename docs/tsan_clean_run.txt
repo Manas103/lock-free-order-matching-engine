@@ -1,0 +1,36 @@
+ThreadSanitizer run of the full test suite.
+Build: cmake -DENABLE_TSAN=ON, g++ 11.4.0, -fsanitize=thread -O1 -g.
+Run with ASLR disabled (setarch -R) -- see the README for why that is
+required under WSL2.
+A clean run prints no 'WARNING: ThreadSanitizer' lines at all; the only
+binary in this project that produces one is the deliberate
+seqlock_race_demo (see tsan_seqlock_race.txt).
+
+=============== structures_test ===============
+== lock-free structure tests ==
+  pool: 1600000 successful acquire/release pairs, 0 backpressure hits
+  seqlock: 14899 snapshots accepted, 13026327 retries (write in flight), 0 torn
+
+structures_test: 387 checks, 0 failures -- PASS
+
+=============== matching_test 200000 ===============
+== matching correctness tests ==
+-- randomised diff against reference matcher --
+  replayed 200000 requests -> 99077 trades (fast) / 99077 (reference)
+  diffed 162 occupied price levels across both sides
+  accounting: submitted=37693341 traded=12308536 rested=25347523 cancelled=4619744 discarded=0 rejected=37282 resting=8419243
+-- multi-seed soak --
+  soak: 25 seeds x 40000 requests, all matched the reference
+
+matching_test: 68 checks, 0 failures -- PASS
+
+=============== concurrent_test 120000 4 3 ===============
+== concurrent engine test ==
+  4 gateways x 120000 requests, 3 market-data readers
+  processed 480000 requests in 1.88s (255791 orders/sec)
+  gateway backpressure: 0 pool-exhausted waits, 8349182 ring-full waits
+  market data: 4937071 snapshots accepted, 17909278 retries, 0 torn, 0 crossed
+  replay: engine emitted 239103 trades, reference produced 239103
+  accounting: submitted=89961897 traded=29842163 rested=60021646 cancelled=9088299 discarded=0 rejected=98088 still-resting=21091184
+
+concurrent_test: 13 checks, 0 failures -- PASS

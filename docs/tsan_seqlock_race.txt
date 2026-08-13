@@ -1,0 +1,52 @@
+ThreadSanitizer report from the naive (plain-payload) seqlock in src/seqlock_race_demo.cpp.
+Captured on WSL2 Ubuntu 22.04, g++ 11.4, -fsanitize=thread -O1 -g, run as: setarch -R ./seqlock_race_demo
+Reproduced identically on 5 consecutive runs (2 warnings each).
+
+==================
+WARNING: ThreadSanitizer: data race (pid=11496)
+  Write of size 8 at 0x7fffffffdf08 by main thread:
+    #0 publish /mnt/c/Users/Manas/Downloads/3 Projects/lock-free-order-matching-engine/src/seqlock_race_demo.cpp:44 (seqlock_race_demo+0x2d15)
+    #1 main /mnt/c/Users/Manas/Downloads/3 Projects/lock-free-order-matching-engine/src/seqlock_race_demo.cpp:93 (seqlock_race_demo+0x2d15)
+
+  Previous read of size 8 at 0x7fffffffdf08 by thread T1:
+    #0 try_read /mnt/c/Users/Manas/Downloads/3 Projects/lock-free-order-matching-engine/src/seqlock_race_demo.cpp:52 (seqlock_race_demo+0x3197)
+    #1 operator() /mnt/c/Users/Manas/Downloads/3 Projects/lock-free-order-matching-engine/src/seqlock_race_demo.cpp:75 (seqlock_race_demo+0x3197)
+    #2 __invoke_impl<void, main()::<lambda()> > /usr/include/c++/11/bits/invoke.h:61 (seqlock_race_demo+0x3197)
+    #3 __invoke<main()::<lambda()> > /usr/include/c++/11/bits/invoke.h:96 (seqlock_race_demo+0x3197)
+    #4 _M_invoke<0> /usr/include/c++/11/bits/std_thread.h:259 (seqlock_race_demo+0x3197)
+    #5 operator() /usr/include/c++/11/bits/std_thread.h:266 (seqlock_race_demo+0x3197)
+    #6 _M_run /usr/include/c++/11/bits/std_thread.h:211 (seqlock_race_demo+0x3197)
+    #7 <null> <null> (libstdc++.so.6+0xdc252)
+
+  Location is stack of main thread.
+
+  Location is global '<null>' at 0x000000000000 ([stack]+0x00000001ff08)
+
+  Thread T1 (tid=11498, running) created by main thread at:
+    #0 pthread_create ../../../../src/libsanitizer/tsan/tsan_interceptors_posix.cpp:969 (libtsan.so.0+0x605b8)
+    #1 std::thread::_M_start_thread(std::unique_ptr<std::thread::_State, std::default_delete<std::thread::_State> >, void (*)()) <null> (libstdc++.so.6+0xdc328)
+    #2 <null> <null> (libc.so.6+0x29d8f)
+
+SUMMARY: ThreadSanitizer: data race /mnt/c/Users/Manas/Downloads/3 Projects/lock-free-order-matching-engine/src/seqlock_race_demo.cpp:44 in publish
+==================
+==================
+WARNING: ThreadSanitizer: data race (pid=11496)
+  Write of size 8 at 0x7fffffffdf10 by main thread:
+    #0 publish /mnt/c/Users/Manas/Downloads/3 Projects/lock-free-order-matching-engine/src/seqlock_race_demo.cpp:44 (seqlock_race_demo+0x2d15)
+    #1 main /mnt/c/Users/Manas/Downloads/3 Projects/lock-free-order-matching-engine/src/seqlock_race_demo.cpp:93 (seqlock_race_demo+0x2d15)
+
+  Previous read of size 8 at 0x7fffffffdf10 by thread T2:
+    [failed to restore the stack]
+
+  Location is stack of main thread.
+
+  Location is global '<null>' at 0x000000000000 ([stack]+0x00000001ff10)
+
+  Thread T2 (tid=11499, running) created by main thread at:
+    #0 pthread_create ../../../../src/libsanitizer/tsan/tsan_interceptors_posix.cpp:969 (libtsan.so.0+0x605b8)
+    #1 std::thread::_M_start_thread(std::unique_ptr<std::thread::_State, std::default_delete<std::thread::_State> >, void (*)()) <null> (libstdc++.so.6+0xdc328)
+    #2 <null> <null> (libc.so.6+0x29d8f)
+
+SUMMARY: ThreadSanitizer: data race /mnt/c/Users/Manas/Downloads/3 Projects/lock-free-order-matching-engine/src/seqlock_race_demo.cpp:44 in publish
+==================
+ThreadSanitizer: reported 2 warnings

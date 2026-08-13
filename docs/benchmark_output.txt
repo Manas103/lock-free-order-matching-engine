@@ -1,0 +1,27 @@
+Captured on: WSL2 Ubuntu 22.04, g++ 11.4.0, -O2 Release build.
+Machine: 8 physical / 16 logical cores.
+Command: ./matching_bench 1000000
+
+== matching engine benchmark ==
+hardware_concurrency = 16
+
+--- throughput vs gateway count (market data published on every event, 2 reader threads) ---
+gateways   requests       orders/sec       trades         pool waits   ring waits  
+1          1000000        5028732          500725         0            276165      
+2          2000000        4729933          1021261        0            1332748     
+4          4000000        4167320          2277864        0            5738506     
+8          8000000        3525521          4756069        0            26559008    
+
+--- what market-data publication actually costs (4 gateways, 2 readers) ---
+  no publication        :   13228563 orders/sec   (baseline)
+  publish every event   :    4565953 orders/sec   (35% of baseline, 4000000 snapshots)
+  publish on TOB change :    6364754 orders/sec   (48% of baseline, 1442670 snapshots = 36.1% of events)
+  readers saw 27795573 snapshots / 288760212 retries / 0 torn (every-event mode)
+
+--- per-request processing latency (4 gateways, market data on) ---
+  4000000 requests in 1.16s
+process(request)             n=4000000    mean=     212 ns  p50=   190  p90=   290  p99=    508  p99.9=    1666  max=   190375
+
+  Note: the timestamp pair around each request is itself ~20-40ns of
+  the measurement, so p50 at this scale is near the clock's resolution
+  floor, not a precise figure for the matching work alone.
