@@ -1,0 +1,21 @@
+Exchange-simulator fill-model calibration, Release build (-O2).
+WSL2 Ubuntu 22.04, g++ 11.4.0.
+
+== exchange-simulator fill-model calibration ==
+training: 20 sessions x 300000 requests, seed base 0x1
+held-out: 20 sessions x 300000 requests, seed base 0x2 (disjoint seeds)
+
+training observations (orders that rested): 3077317
+held-out observations (orders that rested): 3087529
+
+rank   n          ground truth     calibrated       trade-through   
+0      671369     0.9939           0.9939           0.4860          
+1      584304     0.5877           0.5783           0.4860          
+2      611228     0.3060           0.2948           0.4860          
+3      589665     0.2657           0.2782           0.4860          
+4      630963     0.2114           0.2569           0.4860          
+
+calibrated model mean abs error vs. held-out ground truth: 1.57 percentage points
+trade-through assumption mean abs error vs. held-out ground truth: 25.69 percentage points
+
+bucket edges (orders ahead, inclusive upper bound): 0 62 200 410 

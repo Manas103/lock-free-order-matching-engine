@@ -4,7 +4,7 @@ WSL2 Ubuntu 22.04, g++ 11.4.0.
 =============== structures_test ===============
 == lock-free structure tests ==
   pool: 1600000 successful acquire/release pairs, 0 backpressure hits
-  seqlock: 1111321 snapshots accepted, 134608326 retries (write in flight), 0 torn
+  seqlock: 1605548 snapshots accepted, 93647478 retries (write in flight), 0 torn
 
 structures_test: 387 checks, 0 failures -- PASS
 
@@ -22,10 +22,14 @@ matching_test: 68 checks, 0 failures -- PASS
 =============== concurrent_test ===============
 == concurrent engine test ==
   4 gateways x 400000 requests, 3 market-data readers
-  processed 1600000 requests in 0.51s (3136285 orders/sec)
-  gateway backpressure: 0 pool-exhausted waits, 3090981 ring-full waits
-  market data: 28271242 snapshots accepted, 295314571 retries, 0 torn, 0 crossed
-  replay: engine emitted 873889 trades, reference produced 873889
-  accounting: submitted=300255896 traded=108886638 rested=191067402 cancelled=28060790 discarded=0 rejected=301856 still-resting=54119974
+  processed 1600000 requests in 0.45s (3567142 orders/sec)
+  gateway backpressure: 0 pool-exhausted waits, 2862613 ring-full waits
+  market data: 20888212 snapshots accepted, 242461450 retries, 0 torn, 0 crossed
+  replay: engine emitted 873608 trades, reference produced 873608
+  accounting: submitted=300255896 traded=108867344 rested=191086696 cancelled=28065743 discarded=0 rejected=301856 still-resting=54153609
 
 concurrent_test: 13 checks, 0 failures -- PASS
+
+=============== queue_fill_model_test ===============
+
+queue_fill_model_test: 27 checks, 0 failures -- PASS

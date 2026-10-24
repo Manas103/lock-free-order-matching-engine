@@ -209,6 +209,16 @@ public:
         return level_for(side, px).total_qty;
     }
 
+    // Number of orders currently resting at a level -- a new order joining
+    // this level would rest behind all of them, so this is also "how many
+    // orders are ahead of the next arrival at this price", the queue-rank
+    // signal the exchange-simulator calibration work (see
+    // queue_fill_model.hpp) is built on.
+    uint32_t count_at(Side side, int32_t px) const {
+        if (px < 0 || px >= kLevels) return 0;
+        return level_for(side, px).count;
+    }
+
     // Full structural + accounting audit. O(kLevels + resting orders), so it
     // is a test-path check, not something the hot path runs.
     bool check_invariants(std::string& err) const {

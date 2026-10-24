@@ -48,6 +48,13 @@ target_include_directories(concurrent_test PRIVATE tests)
 add_executable(matching_bench src/matching_bench.cpp)
 target_link_libraries(matching_bench PRIVATE lfmatch Threads::Threads)
 
+add_executable(queue_fill_model_test tests/queue_fill_model_test.cpp)
+target_link_libraries(queue_fill_model_test PRIVATE lfmatch Threads::Threads)
+target_include_directories(queue_fill_model_test PRIVATE tests)
+
+add_executable(run_fill_calibration src/run_fill_calibration.cpp)
+target_link_libraries(run_fill_calibration PRIVATE lfmatch Threads::Threads)
+
 if(BUILD_RACE_DEMO)
   add_executable(seqlock_race_demo src/seqlock_race_demo.cpp)
   target_link_libraries(seqlock_race_demo PRIVATE lfmatch Threads::Threads)
@@ -57,3 +64,4 @@ enable_testing()
 add_test(NAME structures COMMAND structures_test)
 add_test(NAME matching COMMAND matching_test)
 add_test(NAME concurrent COMMAND concurrent_test)
+add_test(NAME queue_fill_model COMMAND queue_fill_model_test)

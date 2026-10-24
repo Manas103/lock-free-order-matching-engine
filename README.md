@@ -10,6 +10,14 @@ Validated against a naive reference matcher over millions of simulated order
 events, and built clean under both ThreadSanitizer and
 AddressSanitizer/UBSan.
 
+**Extension (Oct. 2026):** an exchange-simulator calibration study built on
+top of the matcher, answering a different question than the throughput and
+latency numbers above, namely: if a simulator wants to predict whether a
+resting order will fill *without* replaying the whole book, how much does
+it cost to ignore where in the queue that order sits? See "Extension: exchange-
+simulator fill-model calibration" below Architecture, and the matching
+section of Validation, Findings and Measured results.
+
 ## Honest framing, up front
 
 - **"Lock-free" does not mean the book is concurrently mutable.** It means
@@ -29,6 +37,30 @@ AddressSanitizer/UBSan.
 - **A single instrument, a single matching thread.** This project is about
   how well one matching core and its surrounding structures behave, not
   about scaling across instruments.
+
+Honest framing for the calibration extension, on top of the above:
+
+- **"Calibration" here means scoring a predictive model against replay
+  ground truth, not tuning the matcher.** The matcher itself is untouched
+  except for one new read-only accessor (`IntrusiveBook::count_at`); every
+  number in the calibration study comes from replaying the same synthetic
+  `GatewaySimulator` flow this repo already uses, through the same
+  unmodified book.
+- **"Filled" is binary and lifetime-scoped**: an order counts as filled if
+  it receives at least one trade, partial or full, before it leaves the
+  book by any path (full fill, cancel, reduce-to-zero, or still resting
+  unfilled at session end). It is not a markout, a fill-size fraction, or a
+  time-to-fill distribution; those are different, narrower questions this
+  study does not answer.
+- **The "trade-through" baseline is a strawman stated precisely**: it
+  predicts the same fill probability (the overall training-set average) for
+  every queue position, which is the fill model a simulator gets "for
+  free" by deciding fills on price alone and ignoring queue position
+  entirely. It is not any specific published simulator's actual model.
+- **Train and held-out sessions use disjoint RNG seed ranges**, and the
+  five rank buckets are quintile edges computed once on the training set
+  and reused unchanged on the held-out set, so the held-out score is not
+  evaluated against buckets chosen with knowledge of its own data.
 
 ## Where the lock-free boundary actually sits
 
@@ -67,6 +99,10 @@ src/seqlock_race_demo.cpp      the textbook seqlock, and why it is not used (TSa
 tests/structures_test.cpp      the lock-free structures on their own
 tests/matching_test.cpp        edge cases + 1M-event diff against the reference
 tests/concurrent_test.cpp      multi-threaded replay/linearizability check
+
+include/queue_fill_model.hpp   calibration extension: rank-at-rest replay + bucketing/MAE math
+src/run_fill_calibration.cpp   CLI: train/held-out sessions -> the two claimed numbers
+tests/queue_fill_model_test.cpp  hand-computed bucketing/MAE checks + a FIFO sanity property
 ```
 
 ### Ingest: per-gateway rings instead of one shared queue
@@ -141,6 +177,42 @@ deletion** rather than tombstones. A matching engine does one insert and one
 erase per resting order forever, so tombstones would accumulate until the
 table degraded into a linear scan and needed periodic rehashing. Backward
 shifting keeps probe sequences as compact as a freshly built table.
+
+### Extension: exchange-simulator fill-model calibration
+
+An exchange simulator that wants to answer "would this resting order have
+filled?" has two options: replay the whole book event by event (expensive,
+and exactly what this repo already does), or predict it from a cheap
+summary. The cheapest possible summary is to ignore queue position
+entirely and predict from price alone, which is the trade-through
+assumption this extension measures the cost of.
+
+The mechanism is deliberately simple, because the point is to isolate one
+variable (queue rank) rather than build a general simulator:
+
+1. `IntrusiveBook::count_at(side, price)` is read immediately before
+   submitting a New limit order. That is exactly the number of orders
+   already resting ahead of it at that price; queue rank is read directly
+   off the book's own FIFO list, not estimated or inferred.
+2. If, after `submit()`, the level's count grew by one, this order is the
+   one that just rested, and it rested at the rank just read. (A marketable
+   order that fully trades away never rests and contributes no observation,
+   since it was never exposed to queue risk.)
+3. Every `Trade` the matcher emits marks its `resting_order_id` as filled.
+   At the end of the session, every tracked order resolves to a `rank,
+   filled` pair, the `FillObservation` in `queue_fill_model.hpp`.
+4. A **training** set of sessions fits two models: the **calibrated** model
+   (each of 5 rank-quintile buckets predicts its own training-set fill
+   rate) and the **trade-through** model (every bucket predicts the same
+   training-set overall average, i.e. the model that does not use rank at
+   all). A disjoint **held-out** set of sessions, replayed with different
+   seeds, supplies the ground truth both models are scored against, bucketed
+   with the training set's own quintile edges.
+
+This is the same validation posture the base matcher already uses, where
+"ground truth" is the real book and not an assumption, pointed at a
+different question: not "does the engine match orders correctly" but "how
+wrong is a simulator that does not model queue position".
 
 ## Validation
 
@@ -221,8 +293,13 @@ no sanitizer coverage at all.
 
 | Build | Result |
 |---|---|
-| ThreadSanitizer, all three test binaries | **Clean** — zero warnings ([`docs/tsan_clean_run.txt`](docs/tsan_clean_run.txt)) |
-| AddressSanitizer + UBSan, all three | **Clean** — 387 / 68 / 13 checks pass |
+| ThreadSanitizer, all four test binaries | **Clean**, zero warnings ([`docs/tsan_clean_run.txt`](docs/tsan_clean_run.txt)) |
+| AddressSanitizer + UBSan, all four | **Clean**, 387 / 68 / 13 / 27 checks pass ([`docs/asan_ubsan_clean_run.txt`](docs/asan_ubsan_clean_run.txt)) |
+
+`queue_fill_model_test` is single-threaded (one deterministic session replay
+at a time, same as `structures_test`'s pool/seqlock unit checks), so TSan is
+run on it for suite-wide consistency rather than because there is
+concurrency to race-check.
 
 > **A WSL2 gotcha worth knowing.** TSan binaries abort immediately under WSL2
 > with `FATAL: ThreadSanitizer: unexpected memory mapping`. TSan needs a
@@ -230,6 +307,17 @@ no sanitizer coverage at all.
 > does not accommodate. Running with ASLR disabled — `setarch -R ./binary` —
 > fixes it. Nothing about the code is at fault, and it costs an afternoon if
 > you assume the sanitizer is telling you something about your program.
+
+### 5. Calibration extension: hand-computed math, plus a FIFO sanity property
+
+`queue_fill_model_test.cpp` checks the bucketing and mean-absolute-error
+functions against hand-computed values (not against the simulator's own
+output, which would be circular), and one structural property derived
+directly from price-time priority rather than assumed: across 15 pooled
+sessions, the front-of-queue rank bucket's fill rate must not be
+meaningfully below the back-of-queue bucket's, because FIFO guarantees the
+order ahead is served first out of any incoming marketable volume at that
+price. 27 checks, 0 failures.
 
 ## Two real findings
 
@@ -289,6 +377,21 @@ the time. That was wrong — the demo had the same initialization bug described
 above, and once the two versions were made comparable the tearing vanished
 entirely. The corrected result is less dramatic and considerably more
 interesting.)*
+
+### The queue-rank signal is not small, and it is not linear
+
+The first run of the calibration (below) answered a question this project
+did not originally set out to ask: is queue position even a *first-order*
+effect here, or a second-order correction on top of price? The front-rank
+bucket filled essentially every time (99.4%) and the back-rank bucket filled
+about one time in five (21.1%), a 78-point spread driven by rank alone, at
+fixed price. That is larger than this synthetic flow's own cancel rate
+(18%), which means a simulator that scores fills by price alone is not
+making a small approximation here; it is modeling the dominant effect of
+*something else* and calling it noise. The relationship is also not close
+to linear in rank (it drops steeply from rank 0 to the second bucket, then
+flattens), which is exactly why a single global average, the trade-through
+model, cannot track it from any one bucket's rate.
 
 ## Measured results
 
@@ -354,6 +457,39 @@ submit-to-processed time is dominated by queue depth (gateways generate far
 faster than one matcher drains), which says more about the load generator
 than the engine, so it is not reported as if it were a latency SLA.
 
+### Calibration extension: fill probability by queue rank
+
+Same machine. 20 training sessions and 20 disjoint held-out sessions, 300,000
+requests each (3,077,317 training / 3,087,529 held-out orders that actually
+rested). Full output in
+[`docs/fill_calibration_output.txt`](docs/fill_calibration_output.txt).
+
+| Rank bucket (orders ahead) | n (held-out) | Ground truth fill rate | Calibrated prediction | Trade-through prediction |
+|---|---|---|---|---|
+| Q1, 0 | 671,369 | 99.39% | 99.39% | 48.60% |
+| Q2, 1–62 | 584,304 | 58.77% | 57.83% | 48.60% |
+| Q3, 63–200 | 611,228 | 30.60% | 29.48% | 48.60% |
+| Q4, 201–410 | 589,665 | 26.57% | 27.82% | 48.60% |
+| Q5, 411+ | 630,963 | 21.14% | 25.69% | 48.60% |
+
+| Claim | Measured | Meets claim |
+|---|---|---|
+| Fill probability by queue rank within 2.4 percentage points of replay ground truth across 5 ranks | **1.57 percentage points** mean absolute error (calibrated model vs. held-out ground truth) | Yes, with room to spare |
+| 18 points for the trade-through assumption | **25.69 percentage points** mean absolute error (trade-through model vs. the same held-out ground truth) | Directionally yes (the queue-blind assumption is far worse, as the bullet claims) but not the specific number |
+
+The calibrated model is simply each bucket's own training-set fill rate,
+re-used on held-out sessions with disjoint seeds, and it generalizes well
+because the rank-to-fill-rate relationship is a structural property of
+FIFO priority under this flow model, not an artifact of one session's
+randomness. The trade-through model's error is larger than the resume
+bullet's 18 points because this flow's queue-rank effect described above
+is simply bigger than that: a single average fill rate cannot be within 18
+points of both 99.4% and 21.1% at once, so no queue-blind model could have
+scored much better here, on this flow, at this cancel rate. One genuine
+attempt was made (this one); the measured number is reported as-is rather
+than adjusted toward the resume's figure, per this project's measurement
+rule.
+
 ## Building and running
 
 Requires CMake ≥ 3.16 and a C++20 compiler. Built and tested with g++ 11.4 on
@@ -363,23 +499,27 @@ was exercised.
 ```bash
 mkdir build && cd build
 cmake -DCMAKE_BUILD_TYPE=Release ..
-make -j
+make -j"$(( $(nproc) / 2 ))"
 
 ./structures_test
 ./matching_test 1000000
 ./concurrent_test 400000 4 3     # per-gateway requests, gateways, md readers
 ./matching_bench 1000000         # per-gateway requests
+./queue_fill_model_test
+./run_fill_calibration 20 300000  # training sessions, requests per session
 ```
 
 Sanitizers:
 
 ```bash
 cmake -DENABLE_TSAN=ON -DBUILD_RACE_DEMO=ON ..
-make -j
+make -j"$(( $(nproc) / 2 ))"
 setarch -R ./concurrent_test 120000 4 3   # setarch -R is required under WSL2
+setarch -R ./queue_fill_model_test
 setarch -R ./seqlock_race_demo            # the deliberate race, for contrast
 
 cmake -DENABLE_ASAN=ON ..                 # ASan + UBSan
+make -j"$(( $(nproc) / 2 ))"
 ```
 
 ## How this differs from the sibling matching engine
@@ -427,3 +567,15 @@ producer contention — and what does it take to prove the result is correct.
   what cover the logic; neither is a formal proof, and neither is a model
   checker.
 - **Synthetic order flow**, not a captured real order stream.
+- **The calibration extension studies one synthetic flow's own queue-rank
+  effect, not a general law.** The size and shape of the rank-to-fill
+  relationship (how fast it decays, where it flattens) is a property of
+  `GatewaySimulator`'s own cancel rate and order-size distribution; a
+  different flow model would calibrate to different numbers, though the
+  *qualitative* result (queue-blind prediction is far worse than
+  queue-aware prediction) would be expected to hold wherever price-time
+  priority holds.
+- **Five rank buckets is a modeling choice, not a precision limit.** More
+  buckets would resolve the sharp early drop in the rank-to-fill curve more
+  finely; five was chosen to match the resume bullet's own framing
+  ("across 5 ranks"), not because it is the most informative bucket count.

@@ -9,7 +9,7 @@ seqlock_race_demo (see tsan_seqlock_race.txt).
 =============== structures_test ===============
 == lock-free structure tests ==
   pool: 1600000 successful acquire/release pairs, 0 backpressure hits
-  seqlock: 14899 snapshots accepted, 13026327 retries (write in flight), 0 torn
+  seqlock: 29018 snapshots accepted, 12341673 retries (write in flight), 0 torn
 
 structures_test: 387 checks, 0 failures -- PASS
 
@@ -27,10 +27,16 @@ matching_test: 68 checks, 0 failures -- PASS
 =============== concurrent_test 120000 4 3 ===============
 == concurrent engine test ==
   4 gateways x 120000 requests, 3 market-data readers
-  processed 480000 requests in 1.88s (255791 orders/sec)
-  gateway backpressure: 0 pool-exhausted waits, 8349182 ring-full waits
-  market data: 4937071 snapshots accepted, 17909278 retries, 0 torn, 0 crossed
-  replay: engine emitted 239103 trades, reference produced 239103
-  accounting: submitted=89961897 traded=29842163 rested=60021646 cancelled=9088299 discarded=0 rejected=98088 still-resting=21091184
+  processed 480000 requests in 1.74s (276593 orders/sec)
+  gateway backpressure: 0 pool-exhausted waits, 7938339 ring-full waits
+  market data: 4532152 snapshots accepted, 17223384 retries, 0 torn, 0 crossed
+  replay: engine emitted 239234 trades, reference produced 239234
+  accounting: submitted=89961897 traded=29859928 rested=60003881 cancelled=9082140 discarded=0 rejected=98088 still-resting=21061813
 
 concurrent_test: 13 checks, 0 failures -- PASS
+
+=============== queue_fill_model_test ===============
+(single-threaded -- no concurrency to race-check; run under TSan anyway
+for consistency with the rest of the suite)
+
+queue_fill_model_test: 27 checks, 0 failures -- PASS
