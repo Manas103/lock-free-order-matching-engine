@@ -1,0 +1,5 @@
+accepted before simulated disconnect: 4
+server verdict on first post-reconnect frame: GapDetected (as expected)
+resending 3 frame(s) for seq [4, 6]
+recovered 3 of 3 missing frames; frame 7 now: Accepted
+server expected_seq after recovery and session completion: 11 (client sent 11 total)

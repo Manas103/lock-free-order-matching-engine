@@ -1,0 +1,2 @@
+categories=10 caught=300 of 300 seeded defects
+clean sessions=40 false_rejects=0

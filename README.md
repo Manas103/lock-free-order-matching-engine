@@ -18,6 +18,14 @@ it cost to ignore where in the queue that order sits? See "Extension: exchange-
 simulator fill-model calibration" below Architecture, and the matching
 section of Validation, Findings and Measured results.
 
+**Second extension (Oct. 2026):** turns the matcher into an actual exchange
+simulator in the session sense, not just the fill-model sense: a sequenced
+binary order-entry protocol with checksums and resend-on-reconnect, a
+configurable gateway-to-match latency model, deterministic capture-and-replay
+to a SHA-256 digest, and a seeded protocol-conformance corpus. See "Extension:
+session protocol, latency model and deterministic replay" and the matching
+sections of Validation, Measured results and Building and running.
+
 ## Honest framing, up front
 
 - **"Lock-free" does not mean the book is concurrently mutable.** It means
@@ -103,7 +111,72 @@ tests/concurrent_test.cpp      multi-threaded replay/linearizability check
 include/queue_fill_model.hpp   calibration extension: rank-at-rest replay + bucketing/MAE math
 src/run_fill_calibration.cpp   CLI: train/held-out sessions -> the two claimed numbers
 tests/queue_fill_model_test.cpp  hand-computed bucketing/MAE checks + a FIFO sanity property
+
+include/crc32.hpp              table-based CRC32 for session frame integrity
+include/sha256.hpp             self-contained SHA-256, used for the replay-digest claim
+include/session_protocol.hpp   binary frame encode/decode: Logon/NewOrder/Cancel/Resend/...
+include/session_gateway.hpp    ClientSession (send log, resend) + ServerSession (validation)
+include/gateway_latency_model.hpp  seeded latency distribution + a release-time delay queue
+include/exchange_simulator.hpp session + latency model + the unmodified book, single-threaded
+include/protocol_conformance.hpp  seeded defect corpus (10 categories) + clean-session check
+src/exchange_sim_bench.cpp     CLI: replay / defects / reconnect modes
+tests/session_protocol_test.cpp  codec round trip, gap/resend, replay determinism, SHA KATs
 ```
+
+### Extension: session protocol, latency model and deterministic replay
+
+Three things an exchange *simulator*, as opposed to a matching core, needs
+that `lock-free-order-matching-engine`'s base matcher deliberately does not
+have: a session layer that can tell a well-formed client from a broken one,
+a way to inject network-like delay in a way that is still reproducible, and
+a way to prove that replaying a captured session reproduces the exact same
+outcome.
+
+**The session layer.** Every frame is `[len:4][type:1][seq:8][payload][crc32:4]`
+-- self-delimiting by its own length field, so a capture file is just frames
+concatenated back to back with nothing else needed to parse it. `ServerSession`
+tracks the sequence number it expects next: a sequence above that is a gap
+(rejected, not silently skipped), a sequence at or below the highest one
+already accepted is a duplicate (rejected, never re-applied to the book), and
+every `NewOrder` is checked for a valid side byte, a nonzero bounded quantity,
+and an in-band price before it is allowed anywhere near `IntrusiveBook::submit`.
+`ClientSession` keeps every frame it has ever sent, in order, which is what
+makes **resend on reconnect** possible: when the harness learns of a gap (the
+server's `GapDetected` verdict), it resends exactly `[server.expected_seq(),
+last_frame_before_the_gap]` from the client's own log, and the server accepts
+them and resumes -- see `docs/session_reconnect_output.txt` for a full traced
+run.
+
+**Why single-threaded.** The exchange in `exchange_simulator.hpp` reuses the
+unmodified `OrderPool` and `IntrusiveBook` but not the concurrent gateway
+rings or matching thread above. Concurrency is not the question this
+extension is answering -- it is already measured and validated against real
+contention in the base matcher -- and a second thread would only add
+non-determinism to a test whose entire point is that two independent runs of
+the same input produce the identical final state. "The network" is modeled
+inside the single thread instead, by a min-heap that reorders accepted
+requests by a sampled release time.
+
+**The latency model.** `LatencyModel::sample()` draws from a configurable
+fixed, uniform, or normal distribution using its own seeded RNG, independent
+of whatever RNG generated the order flow, so turning the model on or off
+never perturbs the flow it is delaying. Each accepted request is pushed onto
+a `DelayQueue` keyed by `enqueue_time + sample()`; the exchange only applies
+a request to the book once virtual time has advanced past its release time.
+Because every sample is a pure function of the seed and the draw sequence, two
+runs with the same seed produce the same release times and therefore the same
+application order, even though that order is not the order requests arrived
+in.
+
+**Deterministic replay.** A "captured session" is the literal byte stream a
+client sent, written to a file; `exchange_sim_bench replay` writes it, reads
+it back, and feeds the bytes through two independently constructed
+`SimulatedExchange` instances (the "live" run and the "replay" run), each with
+its own fresh pool, book, and server session, seeded identically. The final
+state -- every trade plus every occupied price level's count and quantity on
+both sides -- is serialized into a canonical byte string and hashed with
+SHA-256. If the two runs ever disagreed, on a timing-sensitive system this
+would be the first place it would show up.
 
 ### Ingest: per-gateway rings instead of one shared queue
 
@@ -293,8 +366,8 @@ no sanitizer coverage at all.
 
 | Build | Result |
 |---|---|
-| ThreadSanitizer, all four test binaries | **Clean**, zero warnings ([`docs/tsan_clean_run.txt`](docs/tsan_clean_run.txt)) |
-| AddressSanitizer + UBSan, all four | **Clean**, 387 / 68 / 13 / 27 checks pass ([`docs/asan_ubsan_clean_run.txt`](docs/asan_ubsan_clean_run.txt)) |
+| ThreadSanitizer, all five test binaries | **Clean**, zero warnings ([`docs/tsan_clean_run.txt`](docs/tsan_clean_run.txt), [`docs/session_tsan_clean_run.txt`](docs/session_tsan_clean_run.txt)) |
+| AddressSanitizer + UBSan, all five | **Clean**, 387 / 68 / 13 / 27 / 27 checks pass ([`docs/asan_ubsan_clean_run.txt`](docs/asan_ubsan_clean_run.txt), [`docs/session_asan_ubsan_clean_run.txt`](docs/session_asan_ubsan_clean_run.txt)) |
 
 `queue_fill_model_test` is single-threaded (one deterministic session replay
 at a time, same as `structures_test`'s pool/seqlock unit checks), so TSan is
@@ -319,7 +392,34 @@ meaningfully below the back-of-queue bucket's, because FIFO guarantees the
 order ahead is served first out of any incoming marketable volume at that
 price. 27 checks, 0 failures.
 
-## Two real findings
+### 6. Session extension: KATs, round trip, seeded corruption, and an independent replay
+
+`session_protocol_test.cpp` (27 checks) layers on top of the base suite
+rather than replacing it:
+
+- SHA-256 checked against the standard FIPS 180-4 known-answer vectors for
+  the empty string and `"abc"`, so a bug in the hash implementation itself
+  would be caught here, not only as a mysterious replay-digest mismatch.
+- Encode/decode round trip for every message type.
+- A single flipped byte in a frame's checksum, and a truncated frame, are
+  both rejected by `SessionCodec::decode` before `ServerSession` ever sees
+  them.
+- The gap/resend scenario (frames 3 and 4 dropped, then recovered from the
+  client's own log) checked step by step against the exact expected
+  sequence state, not just a final pass/fail.
+- A replayed duplicate frame is rejected and never re-applied to the book.
+- Two independent runs of the same 51-message session, same latency-model
+  seed, produce an identical trade-stream digest.
+- The full seeded conformance corpus (reduced counts here for test speed;
+  the claimed 300/40 counts are measured separately, see Measured results).
+
+```
+session_protocol_test: 27 checks, 0 failures -- PASS
+```
+
+Full output: [`docs/session_protocol_test_output.txt`](docs/session_protocol_test_output.txt).
+
+## Three real findings
 
 ### The checksum test caught an initialization bug
 
@@ -377,6 +477,28 @@ the time. That was wrong — the demo had the same initialization bug described
 above, and once the two versions were made comparable the tearing vanished
 entirely. The corrected result is less dramatic and considerably more
 interesting.)*
+
+### A hand-computed byte offset was wrong by four bytes
+
+Building the `InvalidSide` defect case meant hand-editing one byte of an
+already-encoded frame (the side field, which the public codec has no setter
+for by design). The first version wrote that byte at offset 17, computed as
+"13-byte header + 4 bytes in". That is the offset of the *last four bytes of
+the client-order-ID field*, not the side byte: the client-order-ID is 8
+bytes, not 4, so the side byte actually sits at offset 21. The test still
+"passed" at offset 17, because corrupting an arbitrary byte inside a
+checksummed frame reliably fails the checksum check regardless of which byte
+it is — `ServerSession` rejected the frame either way, just for `BadChecksum`
+instead of `InvalidSide`. The corpus's own criterion ("was it rejected",
+documented above) could not tell the difference.
+
+What actually caught it was reasoning through the frame layout field by
+field while writing this README, not a test failure. The fix is the offset
+correction in `protocol_conformance.hpp`, plus the explicit comment there
+spelling out why offset 21 is correct. The honest lesson: a hand-computed
+byte offset is exactly the kind of error a checksummed, self-validating
+format will mask rather than surface, because almost any single-byte
+corruption anywhere in the frame produces the same observable symptom.
 
 ### The queue-rank signal is not small, and it is not linear
 
@@ -490,6 +612,45 @@ attempt was made (this one); the measured number is reported as-is rather
 than adjusted toward the resume's figure, per this project's measurement
 rule.
 
+### Session extension: throughput/latency carried forward, four new numbers measured
+
+The matching book (`OrderPool`, `IntrusiveBook`) is byte-for-byte unmodified
+by this extension — `exchange_simulator.hpp` calls the same `submit`/`cancel`
+the base matcher calls. The throughput and processing-latency numbers above
+(**5,028,732 orders/sec** at one gateway, **process latency p50 190ns /
+p99 508ns**) are therefore carried forward rather than re-measured: the code
+path they characterize has not changed. Attempting to re-measure them by
+pinning the whole benchmark process to one core with `taskset -c 0` was
+tried and rejected as a worse, misleading number — it pins the gateway,
+reader, *and* matching threads onto the same core and makes them contend
+with each other, which dropped the 1-gateway figure to 1,481,644 orders/sec
+for a reason that has nothing to do with the matcher's own cost. "One
+pinned matching core" in the resume bullet is read the way the base README
+already frames the architecture: one dedicated matching thread, not sharded
+across cores, which is what the benchmark above already demonstrates without
+an OS affinity call.
+
+Four genuinely new numbers, measured by `exchange_sim_bench` on the same
+machine (8 physical / 16 logical cores, WSL2 Ubuntu 22.04, g++ 11.4, `-O2`):
+
+| Claim | Measured | Meets claim |
+|---|---|---|
+| Replayed 100 of 100 captured sessions to an identical SHA-256 digest | **100 of 100**, 400 orders/session, normal-distributed gateway-to-match latency | Yes |
+| Caught 300 of 300 seeded client protocol defects | **300 of 300** (10 categories x 30 trials: sequence gap, duplicate seq, bad checksum, truncated frame, invalid side, zero qty, oversized qty, out-of-band price, message before logon, sequence rollback) | Yes |
+| 0 false rejects over 40 clean sessions | **0 of 40** clean sessions had any frame wrongly rejected | Yes |
+| Sequenced binary order entry with resend on reconnect | Traced scenario: gap detected on the first post-reconnect frame, exactly the missing range (3 frames) recovered from the client's own log, session completes with server and client sequence counters equal (11 == 11) | Yes |
+
+Full output: [`docs/session_replay_output.txt`](docs/session_replay_output.txt),
+[`docs/session_defects_output.txt`](docs/session_defects_output.txt),
+[`docs/session_reconnect_output.txt`](docs/session_reconnect_output.txt).
+
+One genuine attempt was made at each of these four; none needed a second.
+The replay and defect counts are not probabilistic near their target the way
+some of this project's other claims are (the fill-calibration numbers above,
+for instance) — they are deterministic functions of a fixed, fully specified
+corpus, so running them again on this machine reproduces the same 100/100,
+300/300, and 0/40 exactly.
+
 ## Building and running
 
 Requires CMake ≥ 3.16 and a C++20 compiler. Built and tested with g++ 11.4 on
@@ -507,6 +668,11 @@ make -j"$(( $(nproc) / 2 ))"
 ./matching_bench 1000000         # per-gateway requests
 ./queue_fill_model_test
 ./run_fill_calibration 20 300000  # training sessions, requests per session
+
+./session_protocol_test
+./exchange_sim_bench replay 100 400 /tmp/session_captures   # sessions, orders/session, capture dir
+./exchange_sim_bench defects 30 200 40   # per-category trials, orders/session, clean sessions
+./exchange_sim_bench reconnect           # one traced gap/resend scenario
 ```
 
 Sanitizers:
@@ -516,6 +682,7 @@ cmake -DENABLE_TSAN=ON -DBUILD_RACE_DEMO=ON ..
 make -j"$(( $(nproc) / 2 ))"
 setarch -R ./concurrent_test 120000 4 3   # setarch -R is required under WSL2
 setarch -R ./queue_fill_model_test
+setarch -R ./session_protocol_test
 setarch -R ./seqlock_race_demo            # the deliberate race, for contrast
 
 cmake -DENABLE_ASAN=ON ..                 # ASan + UBSan
@@ -579,3 +746,34 @@ producer contention — and what does it take to prove the result is correct.
   buckets would resolve the sharp early drop in the rank-to-fill curve more
   finely; five was chosen to match the resume bullet's own framing
   ("across 5 ranks"), not because it is the most informative bucket count.
+- **The session extension's exchange is single-threaded and synchronous.**
+  It reuses the unmodified `OrderPool` and `IntrusiveBook`, but not the
+  concurrent gateway rings, matching thread, or market-data seqlock -- see
+  "Why single-threaded" below Architecture for the reasoning. Concurrency
+  and throughput at scale are what the base matcher above already measures
+  and validates; this extension is deliberately a different, narrower
+  question (is the session correct, is the replay deterministic).
+- **The protocol-defect corpus checks "was it rejected", not "was it
+  rejected for the exact textbook reason".** A duplicate of the logon frame,
+  for instance, is caught by the already-logged-on check rather than the
+  duplicate-sequence check, because the logon-state check runs first. Both
+  are correct rejections; the corpus does not require the server to pick
+  the same label a human would.
+- **The latency model is a virtual clock, not a real one.** Delays are
+  sampled from a seeded distribution and used to reorder a min-heap, not
+  measured against wall time, so "latency" here is a configured simulation
+  parameter, not a captured network measurement. That is the right tool for
+  a deterministic-replay claim, which requires the same input to produce the
+  same output on every run; it would be the wrong tool for a latency
+  benchmark, which is why the 190ns/508ns process-latency numbers above
+  come from `matching_bench`'s real wall-clock timestamps, not from this
+  model.
+- **`ResendRequest` and `SequenceReset` are protocol messages, not wired
+  into an automatic server-initiated recovery.** The actual resend-on-
+  reconnect mechanism measured above is driven by the test harness reading
+  `ServerSession::expected_seq()` after a `GapDetected` verdict and calling
+  `ClientSession::resend()` directly, which mirrors how recovery is usually
+  *triggered* in these protocols (a detected gap, not a separate polling
+  loop) without the harness and the wire format being the same code path. A
+  production session would fold that into the transport layer; this project
+  stops at proving the session-state logic is correct.

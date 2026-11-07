@@ -7,3 +7,7 @@ build-*/
 CMakeCache.txt
 CMakeFiles/
 compile_commands.json
+# session capture files from exchange_sim_bench replay mode: regenerate with
+# ./build/exchange_sim_bench replay 100 400 /tmp/session_captures
+session_captures/
+*.cap
