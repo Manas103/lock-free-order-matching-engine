@@ -11,3 +11,4 @@ compile_commands.json
 # ./build/exchange_sim_bench replay 100 400 /tmp/session_captures
 session_captures/
 *.cap
+repro_out/

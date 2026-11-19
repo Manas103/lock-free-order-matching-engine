@@ -1,0 +1,52 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  release:
+    name: Release build and tests (g++)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configure
+        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+      - name: Build
+        run: cmake --build build -j4
+      - name: Unit, reference-diff and concurrency tests
+        run: ctest --test-dir build --output-on-failure
+      - name: Session checks (replay digest, seeded defects, reconnect)
+        run: |
+          ./build/exchange_sim_bench replay 20 400 "$RUNNER_TEMP/caps"
+          ./build/exchange_sim_bench defects 10 200 10
+          ./build/exchange_sim_bench reconnect
+
+  sanitizers:
+    name: ${{ matrix.name }}
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: ThreadSanitizer
+            flag: -DENABLE_TSAN=ON
+          - name: AddressSanitizer + UBSan
+            flag: -DENABLE_ASAN=ON
+    steps:
+      - uses: actions/checkout@v4
+      - name: Lower ASLR entropy for TSan's shadow memory
+        run: sudo sysctl vm.mmap_rnd_bits=28
+      - name: Build
+        run: cmake -S . -B build ${{ matrix.flag }} && cmake --build build -j4
+      - name: Run tests under the sanitizer
+        env:
+          TSAN_OPTIONS: halt_on_error=1
+          ASAN_OPTIONS: halt_on_error=1
+          UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
+        run: |
+          ./build/structures_test
+          ./build/matching_test 200000
+          ./build/concurrent_test 120000 4 3
+          ./build/queue_fill_model_test
+          ./build/session_protocol_test
